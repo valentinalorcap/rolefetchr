@@ -18,20 +18,24 @@ export const queueConfigSchema = z.object({
   excludeTitles: z.array(z.string().trim().min(1)).default([]).describe("Words or phrases that always keep a title out of the queue."),
   excludeStacks: z.array(z.string().trim().min(1)).default([]).describe("Stack words that keep a title out unless it also names one of keepStacks."),
   keepStacks: z.array(z.string().trim().min(1)).default([]).describe("Stack words that override excludeStacks."),
-  homeCountry: z.string().trim().min(1).optional().describe("Country whose jobs are always in scope. When set, jobs tied to another country stay out unless they are remote independent work."),
-  homeCity: z.string().trim().min(1).optional().describe("City required for hybrid/on-site jobs."),
+  excludeCompanies: z.array(z.string().trim().min(1)).default([]).describe("Companies that are always out."),
+  homeCountry: z.string().trim().min(1).optional().describe("Country where employment is in scope. Anywhere else only remote independent work (freelance, contract, part-time) is."),
+  homeCity: z.string().trim().min(1).optional().describe("City required for hybrid/on-site jobs, which must not be independent work."),
   excludeCountries: z.array(z.string().trim().min(1)).default([]).describe("Countries that are always out."),
 });
 export type QueueConfig = z.infer<typeof queueConfigSchema>;
 
 export interface QueueCandidate {
   title: string;
+  company: string;
   location: string | null;
   country: string | null;
   workMode: WorkMode;
   engagement: Engagement | null;
   postedAt: Date;
   reactivatedAt: Date | null;
+  /** The description mentions independent work; only counts when undeclared. */
+  hintsIndependent?: boolean;
 }
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -52,24 +56,34 @@ const isIndependent = (e: Engagement | null) =>
 export function isQueueable(job: QueueCandidate, cfg: QueueConfig): boolean {
   if (mentions(job.title, cfg.excludeTitles)) return false;
   if (mentions(job.title, cfg.excludeStacks) && !mentions(job.title, cfg.keepStacks)) return false;
+  if (mentions(job.company, cfg.excludeCompanies)) return false;
   if (cfg.excludeCountries.some((c) => same(job.country, c))) return false;
 
+  if (!cfg.homeCountry && !cfg.homeCity) return true;
+
   const remote = job.workMode === "REMOTE";
-  if (cfg.homeCity && !remote && !mentions(job.location ?? "", [cfg.homeCity])) return false;
-  if (cfg.homeCountry && job.country && !same(job.country, cfg.homeCountry)) {
-    return remote && isIndependent(job.engagement);
-  }
-  return true;
+  const independent = isIndependent(job.engagement) || (!job.engagement && !!job.hintsIndependent);
+  if (remote && independent) return true;
+  if (independent) return false;
+  // Employment: in the home city, or remote within the home country.
+  const inCity = !!cfg.homeCity && mentions(job.location ?? "", [cfg.homeCity]);
+  const inCountry = !!cfg.homeCountry && same(job.country, cfg.homeCountry);
+  return inCity || (inCountry && (remote || !cfg.homeCity));
 }
 
 const ageRef = (job: QueueCandidate) => (job.reactivatedAt ?? job.postedAt).getTime();
 
-/** Independent work and home-country jobs first, then newest first. */
-export function compareQueue(cfg: QueueConfig) {
-  const rank = (j: QueueCandidate) =>
-    isIndependent(j.engagement) || (cfg.homeCountry && same(j.country, cfg.homeCountry)) ? 0 : 1;
-  return (a: QueueCandidate, b: QueueCandidate) => rank(a) - rank(b) || ageRef(b) - ageRef(a);
-}
+/**
+ * Wording that suggests independent work when nothing was declared. It only
+ * admits a job to the queue: the engagement column is still set from explicit
+ * signals alone.
+ */
+const INDEPENDENT_HINTS = [
+  "freelance", "independent contractor", "contract role", "contract position",
+  "month contract", "b2b contract", "contractor agreement", "per hour", "/hour", "/hr", "hourly rate",
+];
+
+export const newestFirst = (a: QueueCandidate, b: QueueCandidate) => ageRef(b) - ageRef(a);
 
 /**
  * Keep one job per fingerprint (the first, so sort before calling) and none
@@ -167,13 +181,20 @@ export async function nextInQueue(
 ): Promise<QueueSlice> {
   const dayStart = new Date(now);
   dayStart.setUTCHours(0, 0, 0, 0);
-  const [candidates, scoredToday, scored] = await Promise.all([
+  const [candidates, hinted, scoredToday, scored] = await Promise.all([
     prisma.job.findMany({
       where: { AND: [where, { expiredAt: null }] },
       select: {
-        id: true, fingerprint: true, title: true, location: true, country: true, workMode: true,
+        id: true, fingerprint: true, title: true, company: true, location: true, country: true, workMode: true,
         engagement: true, postedAt: true, reactivatedAt: true,
       },
+    }),
+    prisma.job.findMany({
+      where: {
+        AND: [where, { expiredAt: null, engagement: null }],
+        OR: INDEPENDENT_HINTS.map((h) => ({ description: { contains: h, mode: "insensitive" as const } })),
+      },
+      select: { id: true },
     }),
     prisma.jobScore.count({ where: { evaluatedAt: { gte: dayStart }, job: { demoCode: null } } }),
     prisma.job.findMany({
@@ -182,8 +203,9 @@ export async function nextInQueue(
       distinct: ["fingerprint"],
     }),
   ]);
+  const hints = new Set(hinted.map((j) => j.id));
   const queue = dedupeQueue(
-    candidates.filter((j) => isQueueable(j, cfg)).sort(compareQueue(cfg)),
+    candidates.map((j) => ({ ...j, hintsIndependent: hints.has(j.id) })).filter((j) => isQueueable(j, cfg)).sort(newestFirst),
     scored.map((s) => s.fingerprint as string),
   );
   const leftToday = Math.max(0, cfg.dailyLimit - scoredToday);

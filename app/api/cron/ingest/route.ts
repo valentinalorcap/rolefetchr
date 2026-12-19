@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { isCronAuthorized } from "@/lib/cron-auth";
 import { ingestAll, selectSources, type SourceSelection } from "@/lib/ingest";
 import { sources } from "@/lib/sources";
 
@@ -6,14 +7,6 @@ import { sources } from "@/lib/sources";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
-
-// Vercel Cron sends `Authorization: Bearer <CRON_SECRET>` automatically when
-// CRON_SECRET is set, so the same check covers cron and manual triggers.
-function isAuthorized(req: Request): boolean {
-  const secret = process.env.CRON_SECRET;
-  if (!secret) return false;
-  return req.headers.get("authorization") === `Bearer ${secret}`;
-}
 
 // `?only=JSEARCH` / `?except=JSEARCH,ADZUNA` — comma-separated Source names.
 function parseNames(value: string | null): string[] {
@@ -24,7 +17,7 @@ function parseNames(value: string | null): string[] {
 }
 
 export async function GET(req: Request) {
-  if (!isAuthorized(req)) {
+  if (!isCronAuthorized(req)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

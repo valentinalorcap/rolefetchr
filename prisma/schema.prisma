@@ -48,6 +48,9 @@ model Job {
   expiredAt     DateTime?
   // When it last came back; replaces postedAt as the start of its age.
   reactivatedAt DateTime?
+  // When the posting was last read for its declared engagement (see
+  // lib/engagement-check.ts), so one that declares nothing isn't re-read.
+  engagementCheckedAt DateTime?
 
   // Derived at ingestion from the free-text fields (see lib/normalize.ts) so
   // the facet filters and universal search run on clean, indexed columns.

@@ -121,6 +121,40 @@ const HEADERS = {
   "accept-language": "en-US,en;q=0.9,es;q=0.8",
 };
 
+/** The "Employment type" LinkedIn shows in the posting's criteria list. */
+export function extractLinkedInEmploymentType(html: string): string | null {
+  const match =
+    /job-criteria-subheader[^>]*>\s*Employment type\s*<\/h3>\s*<span[^>]*>([^<]+)<\/span>/i.exec(html);
+  return match ? match[1].trim() : null;
+}
+
+export type LinkedInPosting =
+  | { status: "ok"; employmentType: string | null; description: string | null }
+  | { status: "blocked" | "gone" | "error" };
+
+/** Read a LinkedIn posting once for its employment type and description. */
+export async function fetchLinkedInPosting(url: string): Promise<LinkedInPosting> {
+  const id = LINKEDIN_VIEW.exec(url)?.[1];
+  if (!id) return { status: "error" };
+  try {
+    const res = await fetch(`https://www.linkedin.com/jobs-guest/jobs/api/jobPosting/${id}`, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: HEADERS,
+    });
+    if (BLOCKED_STATUS.has(res.status)) return { status: "blocked" };
+    if (res.status === 404 || res.status === 410) return { status: "gone" };
+    if (!res.ok) return { status: "error" };
+    const html = (await res.text()).slice(0, MAX_HTML_BYTES);
+    return {
+      status: "ok",
+      employmentType: extractLinkedInEmploymentType(html),
+      description: extractLinkedInGuestDescription(html),
+    };
+  } catch {
+    return { status: "error" };
+  }
+}
+
 /** Fetch the posting URL and extract its description. `blocked: true` means
  * the source refused the server's request — the caller should read the page
  * from another network instead of retrying here. */

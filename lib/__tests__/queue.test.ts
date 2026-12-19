@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { compareQueue, dedupeQueue, isQueueable, mentions, queueConfigSchema, type QueueCandidate } from "@/lib/queue";
+import { dedupeQueue, isQueueable, mentions, newestFirst, queueConfigSchema, type QueueCandidate } from "@/lib/queue";
 
 const cfg = queueConfigSchema.parse({
   excludeTitles: ["staff"],
   excludeStacks: ["java", "c++", ".net"],
   keepStacks: ["angular"],
+  excludeCompanies: ["Gigs"],
   homeCountry: "Germany",
   homeCity: "Berlin",
   excludeCountries: ["Canada"],
@@ -12,8 +13,9 @@ const cfg = queueConfigSchema.parse({
 
 const job = (over: Partial<QueueCandidate> = {}): QueueCandidate => ({
   title: "Software Engineer",
-  location: null,
-  country: null,
+  company: "Acme",
+  location: "Germany",
+  country: "Germany",
   workMode: "REMOTE",
   engagement: null,
   postedAt: new Date("2026-01-10"),
@@ -41,20 +43,36 @@ describe("isQueueable", () => {
     expect(isQueueable(job({ title: "Java / Angular Developer" }), cfg)).toBe(true);
   });
 
-  it("keeps remote jobs with no country or in the home country", () => {
-    expect(isQueueable(job(), cfg)).toBe(true);
-    expect(isQueueable(job({ country: "Germany" }), cfg)).toBe(true);
+  it("drops excluded companies", () => {
+    expect(isQueueable(job({ company: "Gigs Inc." }), cfg)).toBe(false);
   });
 
-  it("keeps other countries only for remote independent work", () => {
-    expect(isQueueable(job({ country: "France" }), cfg)).toBe(false);
-    expect(isQueueable(job({ country: "France", engagement: "CONTRACT" }), cfg)).toBe(true);
+  it("takes employment in the home city in any mode, or remote in the home country", () => {
+    const berlin = { country: "Germany", location: "Berlin, Germany" };
+    for (const workMode of ["ONSITE", "HYBRID", "REMOTE"] as const) {
+      expect(isQueueable(job({ ...berlin, workMode, engagement: "FULL_TIME" }), cfg)).toBe(true);
+    }
+    expect(isQueueable(job({ ...berlin, workMode: "HYBRID", engagement: "CONTRACT" }), cfg)).toBe(false);
+    expect(isQueueable(job({ engagement: "FULL_TIME" }), cfg)).toBe(true);
+    expect(isQueueable(job({ workMode: "ONSITE", location: "Munich" }), cfg)).toBe(false);
+  });
+
+  it("takes only remote independent work anywhere else", () => {
+    for (const country of ["France", null]) {
+      const away = { country, location: country };
+      expect(isQueueable(job({ ...away, engagement: "CONTRACT" }), cfg)).toBe(true);
+      expect(isQueueable(job({ ...away, engagement: "FREELANCE" }), cfg)).toBe(true);
+      expect(isQueueable(job({ ...away, engagement: "CONTRACT", workMode: "HYBRID" }), cfg)).toBe(false);
+      expect(isQueueable(job({ ...away, engagement: "FULL_TIME" }), cfg)).toBe(false);
+      expect(isQueueable(job(away), cfg)).toBe(false);
+      expect(isQueueable(job({ ...away, hintsIndependent: true }), cfg)).toBe(true);
+      expect(isQueueable(job({ ...away, hintsIndependent: true, engagement: "FULL_TIME" }), cfg)).toBe(false);
+    }
     expect(isQueueable(job({ country: "Canada", engagement: "CONTRACT" }), cfg)).toBe(false);
   });
 
-  it("requires the home city for hybrid and on-site jobs", () => {
-    expect(isQueueable(job({ workMode: "HYBRID", country: "Germany", location: "Berlin, Germany" }), cfg)).toBe(true);
-    expect(isQueueable(job({ workMode: "ONSITE", country: "Germany", location: "Munich" }), cfg)).toBe(false);
+  it("applies no location rule when no home is configured", () => {
+    expect(isQueueable(job({ country: "France", workMode: "ONSITE" }), queueConfigSchema.parse({}))).toBe(true);
   });
 });
 
@@ -65,11 +83,10 @@ describe("dedupeQueue", () => {
   });
 });
 
-describe("compareQueue", () => {
-  it("puts independent and home-country jobs first, then the newest", () => {
-    const plain = job({ title: "plain", postedAt: new Date("2026-01-20") });
-    const contract = job({ title: "contract", engagement: "CONTRACT" });
-    const back = job({ title: "back", country: "Germany", postedAt: new Date("2025-01-01"), reactivatedAt: new Date("2026-01-15") });
-    expect([plain, contract, back].sort(compareQueue(cfg)).map((j) => j.title)).toEqual(["back", "contract", "plain"]);
+describe("newestFirst", () => {
+  it("counts a reactivated job from the day it came back", () => {
+    const older = job({ title: "older" });
+    const back = job({ title: "back", postedAt: new Date("2025-01-01"), reactivatedAt: new Date("2026-01-15") });
+    expect([older, back].sort(newestFirst).map((j) => j.title)).toEqual(["back", "older"]);
   });
 });

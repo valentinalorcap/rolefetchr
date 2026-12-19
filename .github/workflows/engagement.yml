@@ -1,0 +1,17 @@
+name: Engagement check
+
+# Alert emails rarely say whether a role is contract or full-time, but the
+# posting does. Small batches through the day stay under the source's limits.
+on:
+  schedule:
+    - cron: "20 */3 * * *"
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read declared engagements
+        run: |
+          curl -fsS -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://rolefetchr.valentinalorcap.com/api/cron/engagement"
