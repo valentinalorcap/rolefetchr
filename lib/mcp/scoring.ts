@@ -4,6 +4,7 @@ import { prisma } from "@/lib/prisma";
 import { getCvText, getScoringConfig, updateScoringConfig } from "@/lib/cv-context";
 import { stripHtml } from "@/lib/format";
 import { getMutedKeys } from "@/lib/muted-sources";
+import { getQueueConfig, nextInQueue, queueConfigSchema, updateQueueConfig } from "@/lib/queue";
 import { err, json, text, type McpServer } from "@/lib/mcp/shared";
 
 const ENGAGEMENT_SCORING_GUIDANCE =
@@ -15,7 +16,7 @@ export function registerScoringTools(server: McpServer) {
     {
       title: "Get unscored jobs",
       description:
-        "List jobs that have no CV-fit score yet, with the full content needed to score them (title, company, location, salary, tags, description, url). Returns JSON. Freshest first. Each job carries its dedupe fingerprint; jobs sharing one in the same batch are the same posting reposted (score once, reuse). When scoredDuplicate is set, the same posting was already scored under another URL — reuse that score, but RE-EVALUATE eligibility whenever this copy's location OR workMode differs from the duplicate's (the same ad can be (Remote) in one country and (Hybrid) elsewhere, with opposite eligibility). Score with set_job_scores (batch); read get_scoring_config + get_cv first. Pass demoCode to score a demo space's jobs.",
+        "List jobs that have no CV-fit score yet, with the full content needed to score them (title, company, location, salary, tags, description, url). Returns JSON. Freshest first; when a queue config is set, only jobs passing its gate are returned, priority jobs first, and leftToday is what remains of the daily limit (0 = stop for today). Each job carries its dedupe fingerprint; jobs sharing one in the same batch are the same posting reposted (score once, reuse). When scoredDuplicate is set, the same posting was already scored under another URL — reuse that score, but RE-EVALUATE eligibility whenever this copy's location OR workMode differs from the duplicate's (the same ad can be (Remote) in one country and (Hybrid) elsewhere, with opposite eligibility). Score with set_job_scores (batch); read get_scoring_config + get_cv first. Pass demoCode to score a demo space's jobs.",
       inputSchema: {
         limit: z
           .number()
@@ -47,12 +48,19 @@ export function registerScoringTools(server: McpServer) {
         demoCode,
         ...(muted.size ? { NOT: { companyKey: { in: [...muted] } } } : {}),
       };
-      const jobs = await prisma.job.findMany({
-        where,
+      // The owner's queue is gated, ordered and capped by queueConfig; a demo
+      // space (or no config) gets every unscored job, freshest first.
+      const queueConfig = demoCode === null ? await getQueueConfig() : null;
+      const slice = queueConfig ? await nextInQueue(where, queueConfig, limit) : null;
+      const rows = await prisma.job.findMany({
+        where: slice ? { id: { in: slice.ids } } : where,
         orderBy: { postedAt: "desc" },
         take: limit,
       });
-      const remaining = await prisma.job.count({ where });
+      const jobs = slice
+        ? rows.sort((a, b) => slice.ids.indexOf(a.id) - slice.ids.indexOf(b.id))
+        : rows;
+      const remaining = slice ? slice.remaining : await prisma.job.count({ where });
 
       // The same posting often exists under other URLs (per-city reposts). If a
       // fingerprint sibling is already scored, hand the agent that score so it
@@ -103,7 +111,12 @@ export function registerScoringTools(server: McpServer) {
           description: stripHtml(j.description).slice(0, descriptionChars),
         };
       });
-      return json({ returned: payload.length, remainingUnscored: remaining, jobs: payload });
+      return json({
+        returned: payload.length,
+        remainingUnscored: remaining,
+        ...(slice ? { leftToday: slice.leftToday } : {}),
+        jobs: payload,
+      });
     },
   );
 
@@ -260,6 +273,30 @@ export function registerScoringTools(server: McpServer) {
       return text(
         `Scoring config updated${rubric ? " (rubric)" : ""}${candidateContext !== undefined ? " (candidateContext)" : ""}${cv !== undefined ? " (cv)" : ""}. New jobs use it immediately; call rescore_all to re-score existing ones.`,
       );
+    },
+  );
+
+  server.registerTool(
+    "get_queue_config",
+    {
+      title: "Get scoring queue config",
+      description: "Read the rules that expire old jobs and decide which unscored jobs get_unscored_jobs hands out, plus the daily limit.",
+      inputSchema: {},
+    },
+    async () => json({ queueConfig: await getQueueConfig() }),
+  );
+
+  server.registerTool(
+    "update_queue_config",
+    {
+      title: "Update scoring queue config",
+      description:
+        "Replace the scoring queue rules (full replacement: read get_queue_config first). Pass null to turn expiry, the gate and the daily limit off.",
+      inputSchema: { queueConfig: queueConfigSchema.nullable() },
+    },
+    async ({ queueConfig }) => {
+      await updateQueueConfig(queueConfig);
+      return text(queueConfig ? "Queue config updated." : "Queue config cleared; every queue rule is off.");
     },
   );
 

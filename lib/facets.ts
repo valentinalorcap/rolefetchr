@@ -1,4 +1,5 @@
 import type { Source } from "@prisma/client";
+import { NOT_EXPIRED } from "@/lib/queue";
 import { prisma } from "@/lib/prisma";
 import { REGIONS } from "@/lib/normalize";
 
@@ -105,7 +106,7 @@ export function buildFacets(rows: FacetRow[]): Facets {
 /** Facets for the tenant's whole job set (one indexed query + JS grouping). */
 export async function getFacets(demoCode: string | null): Promise<Facets> {
   const rows = await prisma.job.findMany({
-    where: { demoCode },
+    where: { demoCode, ...NOT_EXPIRED },
     select: { company: true, companyKey: true, region: true, country: true, techs: true, source: true },
   });
   return buildFacets(rows);

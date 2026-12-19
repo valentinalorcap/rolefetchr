@@ -43,6 +43,11 @@ model Job {
   // True when the description couldn't be confirmed against the source (e.g. a
   // failed fetch_job_description attempt) — treat its content with caution.
   descriptionUnverified Boolean @default(false)
+  // Set when the job ages out (see lib/queue.ts): hidden from the lists and the
+  // scoring queue but kept, so it can come back if its source shows it again.
+  expiredAt     DateTime?
+  // When it last came back; replaces postedAt as the start of its age.
+  reactivatedAt DateTime?
 
   // Derived at ingestion from the free-text fields (see lib/normalize.ts) so
   // the facet filters and universal search run on clean, indexed columns.
@@ -73,6 +78,7 @@ model Job {
   @@index([companyKey])
   @@index([fingerprint])
   @@index([engagement])
+  @@index([expiredAt])
 }
 
 model JobScore {
@@ -113,6 +119,8 @@ model ScoringConfig {
   // Null = each source's built-in generic defaults. Personal targeting
   // (keywords, countries, employment types) lives here, not in the code.
   sourceQueries    Json?
+  // Expiry, scoring-queue gate and daily limit (see lib/queue.ts). Null = off.
+  queueConfig      Json?
   updatedAt        DateTime @updatedAt
 }
 
