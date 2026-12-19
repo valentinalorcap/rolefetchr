@@ -2,6 +2,7 @@ import { prisma } from "@/lib/prisma";
 import { sources, type JobSource } from "@/lib/sources";
 import { isIrrelevant } from "@/lib/relevance-filter";
 import { getMutedKeys } from "@/lib/muted-sources";
+import { expireOldJobs, reactivateJobs } from "@/lib/queue";
 import { companyKey, detectEngagement, detectWorkMode, extractTechs, jobFingerprint, normalizeCountry, normalizeRegion } from "@/lib/normalize";
 
 export interface IngestResult {
@@ -53,6 +54,7 @@ export async function ingestSource(src: JobSource): Promise<IngestResult> {
 
     // A job showing up again in its source's feed means it's still open.
     if (existingIds.size > 0) {
+      await reactivateJobs({ source: src.source, externalId: { in: [...existingIds] } });
       await prisma.job.updateMany({
         where: { source: src.source, externalId: { in: [...existingIds] } },
         data: { lastSeenAt: new Date() },
@@ -115,5 +117,6 @@ export async function ingestAll(selection?: SourceSelection): Promise<IngestResu
     }
   };
   await Promise.all(Array.from({ length: Math.min(INGEST_CONCURRENCY, selected.length) }, worker));
+  await expireOldJobs();
   return results;
 }

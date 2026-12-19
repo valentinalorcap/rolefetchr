@@ -1,5 +1,6 @@
 import { ActionStatus, Engagement, Prisma, Source } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { NOT_EXPIRED } from "@/lib/queue";
 import { searchTerms } from "@/lib/normalize";
 
 export const PAGE_SIZE = 50;
@@ -290,7 +291,7 @@ export async function getJobs(
   base?: Prisma.JobWhereInput,
 ): Promise<JobListPage> {
   const userWhere = buildWhere(filters);
-  const parts: Prisma.JobWhereInput[] = [{ demoCode }, userWhere];
+  const parts: Prisma.JobWhereInput[] = [{ demoCode }, NOT_EXPIRED, userWhere];
   if (base) parts.push(base);
   const where: Prisma.JobWhereInput = { AND: parts };
 
@@ -317,7 +318,7 @@ export function countJobs(
   demoCode: string | null,
   base?: Prisma.JobWhereInput,
 ): Promise<number> {
-  const parts: Prisma.JobWhereInput[] = [{ demoCode }, buildWhere(filters)];
+  const parts: Prisma.JobWhereInput[] = [{ demoCode }, NOT_EXPIRED, buildWhere(filters)];
   if (base) parts.push(base);
   return prisma.job.count({ where: { AND: parts } });
 }

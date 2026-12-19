@@ -8,6 +8,8 @@ vi.mock("@/lib/prisma", () => ({
     job: { findMany: async () => [], updateMany: async () => ({}), createMany: async () => ({ count: 0 }) },
   },
 }));
+const expireOldJobs = vi.hoisted(() => vi.fn(async () => 0));
+vi.mock("@/lib/queue", () => ({ expireOldJobs, reactivateJobs: async () => 0 }));
 vi.mock("@/lib/muted-sources", () => ({ getMutedKeys: async () => new Set<string>() }));
 
 const state = { running: 0, peak: 0 };

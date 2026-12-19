@@ -1,4 +1,5 @@
 import { Engagement, Source, WorkMode } from "@prisma/client";
+import { reactivateJobs } from "@/lib/queue";
 import { prisma } from "@/lib/prisma";
 import { isLeadDescription, isLowInformation } from "@/lib/format";
 import { companyKey, detectEngagement, detectWorkMode, extractTechs, jobFingerprint, normalizeCountry, normalizeRegion } from "@/lib/normalize";
@@ -244,6 +245,7 @@ export async function addManualJob(input: ManualJobInput): Promise<AddJobResult>
 
   // Dedupe hit: merge field by field, never replacing good content with worse.
   const { merged, changed, kept, scoreCleared } = mergeJobFields(existing, input);
+  await reactivateJobs({ id: existing.id });
 
   await prisma.job.update({
     where: { id: existing.id },
